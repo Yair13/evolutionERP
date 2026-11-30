@@ -61,7 +61,7 @@ import type {
 
 const MIN_SCAN_LENGTH = 2;
 
-type LineFilter = "all" | "pending" | "short" | "over" | "matched";
+type LineFilter = "all" | "pending" | "short" | "over" | "matched" | "synced";
 
 function lineStatus(line: InventoryCountLine): "pending" | "short" | "over" | "matched" | "idle" {
   if (line.countedQuantity === 0 && line.expectedQuantity > 0) return "pending";
@@ -444,7 +444,21 @@ export function InventoryCountPage({ mode }: InventoryCountPageProps) {
     try {
       const { item } = await syncInventoryCountStock(token, activeWarehouseId, count.id);
       applyServerCount(item);
-      setSuccess("Stock del sistema actualizado con las ventas, salidas y entradas recientes. Lo contado se conserva.");
+      const affectedNow = item.lastSyncAffectedCount ?? 0;
+      const countedAdjustedNow = item.lastSyncCountedAdjustedCount ?? 0;
+      if (affectedNow > 0) {
+        const countedMsg =
+          countedAdjustedNow > 0
+            ? ` En ${countedAdjustedNow} referencia(s) ya contada(s) se descontó/ajustó también la cantidad contada automáticamente.`
+            : " Ninguna de las referencias afectadas tenía conteo previo.";
+        setSuccess(
+          `Stock actualizado: ${affectedNow} referencia(s) afectada(s) por movimientos recientes.${countedMsg}`
+        );
+      } else {
+        setSuccess(
+          "El stock del sistema ya está al día. No hubo ventas, salidas ni entradas nuevas desde la última actualización."
+        );
+      }
     } catch (err) {
       setError(countErrorMessage(err instanceof Error ? err.message : "Error al actualizar stock"));
     } finally {
@@ -527,6 +541,7 @@ export function InventoryCountPage({ mode }: InventoryCountPageProps) {
       if (filter === "short" && st !== "short") return false;
       if (filter === "over" && st !== "over") return false;
       if (filter === "matched" && st !== "matched") return false;
+      if (filter === "synced" && !l.syncChange) return false;
       if (!q) return true;
       return (
         l.productName.toLowerCase().includes(q) ||
@@ -543,6 +558,8 @@ export function InventoryCountPage({ mode }: InventoryCountPageProps) {
         short: 0,
         over: 0,
         pending: 0,
+        synced: 0,
+        latestSynced: 0,
         countedTotal: 0,
         expectedTotal: 0,
         mismatch: 0,
@@ -552,6 +569,8 @@ export function InventoryCountPage({ mode }: InventoryCountPageProps) {
     let short = 0;
     let over = 0;
     let pending = 0;
+    let synced = 0;
+    let latestSynced = 0;
     let countedTotal = 0;
     let expectedTotal = 0;
     let mismatch = 0;
@@ -563,11 +582,25 @@ export function InventoryCountPage({ mode }: InventoryCountPageProps) {
       else if (st === "short") short += 1;
       else if (st === "over") over += 1;
       else if (st === "pending") pending += 1;
+      if (l.syncChange) {
+        synced += 1;
+        if (l.syncChange.isLatestSync) latestSynced += 1;
+      }
       if (l.difference !== 0 && !(l.countedQuantity === 0 && l.expectedQuantity === 0)) {
         mismatch += 1;
       }
     }
-    return { matched, short, over, pending, countedTotal, expectedTotal, mismatch };
+    return {
+      matched,
+      short,
+      over,
+      pending,
+      synced,
+      latestSynced,
+      countedTotal,
+      expectedTotal,
+      mismatch,
+    };
   }, [count]);
 
   const overallPct =
@@ -767,6 +800,18 @@ export function InventoryCountPage({ mode }: InventoryCountPageProps) {
                 <span className="inv-count-chip inv-count-chip--pending" role="listitem">
                   Pendientes {liveStats.pending}
                 </span>
+                {liveStats.synced > 0 ? (
+                  <button
+                    type="button"
+                    role="listitem"
+                    onClick={() => setFilter((prev) => (prev === "synced" ? "all" : "synced"))}
+                    className={`inv-count-chip inv-count-chip--synced${filter === "synced" ? " is-active" : ""}`}
+                    title="Haz clic para filtrar los productos afectados al actualizar el stock"
+                  >
+                    <RefreshCw size={11} style={{ marginRight: 4 }} aria-hidden />
+                    Afectados al actualizar {liveStats.synced}
+                  </button>
+                ) : null}
               </div>
             </div>
             <div
@@ -829,6 +874,12 @@ export function InventoryCountPage({ mode }: InventoryCountPageProps) {
                 ["short", "Faltantes"],
                 ["over", "Sobrantes"],
                 ["matched", "Cuadran"],
+                [
+                  "synced",
+                  liveStats.synced > 0
+                    ? `Afectados al actualizar (${liveStats.synced})`
+                    : "Afectados al actualizar",
+                ],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -836,9 +887,12 @@ export function InventoryCountPage({ mode }: InventoryCountPageProps) {
                 type="button"
                 role="tab"
                 aria-selected={filter === key}
-                className={`inv-count-filters__btn${filter === key ? " is-active" : ""}`}
+                className={`inv-count-filters__btn${key === "synced" && liveStats.synced > 0 ? " inv-count-filters__btn--synced" : ""}${filter === key ? " is-active" : ""}`}
                 onClick={() => setFilter(key)}
               >
+                {key === "synced" ? (
+                  <RefreshCw size={12} style={{ marginRight: 5, verticalAlign: "-1px" }} aria-hidden />
+                ) : null}
                 {label}
               </button>
             ))}
@@ -851,11 +905,12 @@ export function InventoryCountPage({ mode }: InventoryCountPageProps) {
               const img = resolveLightMediaUrl(line.imageUrl, "xs");
               const flash = flashProductId === line.productId;
               const pistolOnly = !isInitial && !isSuperAdmin && Boolean(line.barcode);
+              const sc = line.syncChange ?? null;
               return (
                 <li
                   key={line.productId}
                   data-product-id={line.productId}
-                  className={`inv-count-line inv-count-line--${st}${flash ? " is-flash" : ""}${pistolOnly ? " is-pistol-only" : ""}`}
+                  className={`inv-count-line inv-count-line--${st}${flash ? " is-flash" : ""}${pistolOnly ? " is-pistol-only" : ""}${sc ? " is-synced" : ""}${sc?.isLatestSync ? " is-latest-sync" : ""}`}
                 >
                   {img ? (
                     <img
@@ -873,7 +928,18 @@ export function InventoryCountPage({ mode }: InventoryCountPageProps) {
                     </span>
                   )}
                   <div className="inv-count-line__info">
-                    <strong>{line.productName}</strong>
+                    <div className="inv-count-line__title-row">
+                      <strong>{line.productName}</strong>
+                      {sc ? (
+                        <span
+                          className={`inv-count-line__sync-pill${sc.isLatestSync ? " is-latest" : ""}`}
+                          title="Este registro fue actualizado al sincronizar el stock del sistema"
+                        >
+                          <RefreshCw size={11} aria-hidden />
+                          {sc.isLatestSync ? "Actualizado ahora" : "Actualizado en conteo"}
+                        </span>
+                      ) : null}
+                    </div>
                     <span>{line.referenceCode}</span>
                     {pistolOnly ? (
                       <span className="inv-count-line__manual inv-count-line__manual--pistol">
@@ -886,6 +952,35 @@ export function InventoryCountPage({ mode }: InventoryCountPageProps) {
                     ) : (
                       <span className="inv-count-line__manual">Sin código · ingreso manual</span>
                     )}
+                    {sc ? (
+                      <div className="inv-count-line__sync-detail">
+                        {sc.isNewProduct ? (
+                          <span>
+                            Producto nuevo agregado al actualizar · Sistema:{" "}
+                            <strong>{sc.newExpected}</strong>
+                          </span>
+                        ) : (
+                          <>
+                            <span>
+                              Sistema: <strong>{sc.previousExpected}</strong> →{" "}
+                              <strong>{sc.newExpected}</strong> (
+                              {sc.deltaExpected > 0 ? `+${sc.deltaExpected}` : sc.deltaExpected})
+                            </span>
+                            {sc.deltaCounted !== 0 ? (
+                              <span className="inv-count-line__sync-counted">
+                                · Contado ajustado: <strong>{sc.previousCounted}</strong> →{" "}
+                                <strong>{sc.newCounted}</strong> (
+                                {sc.deltaCounted > 0 ? `+${sc.deltaCounted}` : sc.deltaCounted})
+                              </span>
+                            ) : (
+                              <span className="inv-count-line__sync-uncounted">
+                                · Contado sin cambio ({sc.newCounted})
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    ) : null}
                     <div
                       role="progressbar"
                       aria-valuemin={0}

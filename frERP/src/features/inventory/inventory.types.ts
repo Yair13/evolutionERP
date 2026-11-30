@@ -206,6 +206,20 @@ export type InventoryDocumentSummary = Omit<InventoryDocumentDetail, "lines">;
 export type CountKind = "initial" | "audit";
 export type CountStatus = "open" | "completed" | "cancelled";
 
+export type InventoryCountLineSyncChange = {
+  syncedAt: string;
+  previousExpected: number;
+  newExpected: number;
+  deltaExpected: number;
+  previousCounted: number;
+  newCounted: number;
+  deltaCounted: number;
+  totalDeltaExpected?: number;
+  totalDeltaCounted?: number;
+  isNewProduct?: boolean;
+  isLatestSync?: boolean;
+};
+
 export type InventoryCountLine = {
   id: string;
   productId: string;
@@ -217,6 +231,7 @@ export type InventoryCountLine = {
   expectedQuantity: number;
   countedQuantity: number;
   difference: number;
+  syncChange?: InventoryCountLineSyncChange | null;
 };
 
 export type InventoryCountSummary = {
@@ -237,12 +252,15 @@ export type InventoryCountSummary = {
   shortCount: number;
   overCount: number;
   pendingCount: number;
+  syncedCount?: number;
   expectedTotal: number;
   countedTotal: number;
 };
 
 export type InventoryCountDetail = InventoryCountSummary & {
   lines: InventoryCountLine[];
+  lastSyncAffectedCount?: number;
+  lastSyncCountedAdjustedCount?: number;
 };
 
 export type BackupLabelItem = {

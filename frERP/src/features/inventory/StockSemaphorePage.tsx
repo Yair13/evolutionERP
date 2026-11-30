@@ -64,7 +64,7 @@ export function StockSemaphorePage() {
         fetchStockSemaphoreSummary(token, warehouseId),
         fetchStockSemaphore(token, warehouseId, {
           signal: activeFilter.signal,
-          limit: 60,
+          limit: 2000,
         }),
       ]);
       setSummary(sumRes.summary);

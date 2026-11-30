@@ -53,7 +53,7 @@ export function RealInventoryModal({ warehouseId: initialWarehouseId, onClose }:
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchCatalog(token, selectedWarehouseId, { limit: 2000 });
+      const res = await fetchCatalog(token, selectedWarehouseId, { limit: 5000 });
       setItems(res.items || []);
       setGeneratedAt(new Date().toISOString());
     } catch (err) {

@@ -8,6 +8,20 @@ import type { AuthContext } from "../auth-context.js";
 export type CountKind = "initial" | "audit";
 export type CountStatus = "open" | "completed" | "cancelled";
 
+export type InventoryCountLineSyncChange = {
+  syncedAt: string;
+  previousExpected: number;
+  newExpected: number;
+  deltaExpected: number;
+  previousCounted: number;
+  newCounted: number;
+  deltaCounted: number;
+  totalDeltaExpected?: number;
+  totalDeltaCounted?: number;
+  isNewProduct?: boolean;
+  isLatestSync?: boolean;
+};
+
 export type InventoryCountLineView = {
   id: string;
   productId: string;
@@ -19,6 +33,7 @@ export type InventoryCountLineView = {
   expectedQuantity: number;
   countedQuantity: number;
   difference: number;
+  syncChange: InventoryCountLineSyncChange | null;
 };
 
 export type InventoryCountSummary = {
@@ -39,13 +54,28 @@ export type InventoryCountSummary = {
   shortCount: number;
   overCount: number;
   pendingCount: number;
+  syncedCount: number;
   expectedTotal: number;
   countedTotal: number;
 };
 
 export type InventoryCountDetail = InventoryCountSummary & {
   lines: InventoryCountLineView[];
+  lastSyncAffectedCount?: number;
+  lastSyncCountedAdjustedCount?: number;
 };
+
+let syncColumnsEnsured = false;
+
+async function ensureCountSyncColumns(queryable: pg.Pool | pg.PoolClient): Promise<void> {
+  if (syncColumnsEnsured) return;
+  await queryable.query(`
+    ALTER TABLE inventory_count_lines
+      ADD COLUMN IF NOT EXISTS stock_at_count numeric(18, 4),
+      ADD COLUMN IF NOT EXISTS last_sync_change jsonb;
+  `);
+  syncColumnsEnsured = true;
+}
 
 function warehouseScopeSql(
   auth: AuthContext,
@@ -65,7 +95,7 @@ function warehouseScopeSql(
 
 function warehouseCodePrefix(code: string | undefined): string {
   const raw = (code ?? "SED").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-  return (raw.slice(0, 4) || "SED");
+  return raw.slice(0, 4) || "SED";
 }
 
 async function nextCountInvoiceNumber(
@@ -107,6 +137,7 @@ function mapSummary(row: {
   short_count: string | number;
   over_count: string | number;
   pending_count: string | number;
+  synced_count?: string | number;
   expected_total: string | number;
   counted_total: string | number;
 }): InventoryCountSummary {
@@ -135,6 +166,7 @@ function mapSummary(row: {
     shortCount: Number(row.short_count) || 0,
     overCount: Number(row.over_count) || 0,
     pendingCount: Number(row.pending_count) || 0,
+    syncedCount: Number(row.synced_count) || 0,
     expectedTotal: Number(row.expected_total) || 0,
     countedTotal: Number(row.counted_total) || 0,
   };
@@ -170,6 +202,10 @@ const SUMMARY_SELECT = `
       AND l.counted_quantity = 0
       AND l.expected_quantity > 0
   )::text AS pending_count,
+  COUNT(*) FILTER (
+    WHERE l.id IS NOT NULL
+      AND l.last_sync_change IS NOT NULL
+  )::text AS synced_count,
   COALESCE(SUM(l.expected_quantity), 0)::text AS expected_total,
   COALESCE(SUM(l.counted_quantity), 0)::text AS counted_total
 `;
@@ -179,6 +215,7 @@ export async function listCounts(
   auth: AuthContext,
   opts?: { warehouseId?: string | null; status?: CountStatus; limit?: number; offset?: number }
 ): Promise<{ items: InventoryCountSummary[]; total: number }> {
+  await ensureCountSyncColumns(pool);
   const params: unknown[] = [];
   const whFilter = warehouseScopeSql(auth, opts?.warehouseId, "c", params);
   let statusFilter = "";
@@ -228,6 +265,7 @@ export async function getOpenCount(
   auth: AuthContext,
   warehouseId: string
 ): Promise<InventoryCountDetail | null> {
+  await ensureCountSyncColumns(pool);
   const params: unknown[] = [];
   const whFilter = warehouseScopeSql(auth, warehouseId, "c", params);
   const { rows } = await pool.query<{ id: string }>(
@@ -250,6 +288,7 @@ export async function getCount(
   countId: string,
   warehouseId?: string | null
 ): Promise<InventoryCountDetail | null> {
+  await ensureCountSyncColumns(pool);
   const params: unknown[] = [countId];
   const whFilter = warehouseScopeSql(auth, warehouseId, "c", params);
   const { rows } = await pool.query(
@@ -280,6 +319,7 @@ export async function getCount(
     unit: string;
     expected_quantity: string;
     counted_quantity: string;
+    last_sync_change: InventoryCountLineSyncChange | null;
   }>(
     `
     SELECT
@@ -291,7 +331,8 @@ export async function getCount(
       ${imgSql} AS image_url,
       p.unit,
       l.expected_quantity::text,
-      l.counted_quantity::text
+      l.counted_quantity::text,
+      l.last_sync_change
     FROM inventory_count_lines l
     JOIN products p ON p.id = l.product_id
     WHERE l.count_id = $1::uuid
@@ -323,6 +364,7 @@ export async function getCount(
         expectedQuantity: expected,
         countedQuantity: counted,
         difference: counted - expected,
+        syncChange: l.last_sync_change ?? null,
       };
     }),
   };
@@ -335,6 +377,7 @@ export async function openCount(
   countKind: CountKind,
   notes?: string | null
 ): Promise<InventoryCountDetail> {
+  await ensureCountSyncColumns(pool);
   if (countKind === "initial" && !auth.hasAdminAccess) {
     throw Object.assign(new Error("initial_count_requires_admin"), {
       code: "initial_count_requires_admin",
@@ -440,6 +483,7 @@ export async function updateCountLine(
   countId: string,
   input: UpdateCountLineInput
 ): Promise<InventoryCountDetail> {
+  await ensureCountSyncColumns(pool);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -477,6 +521,21 @@ export async function updateCountLine(
       throw Object.assign(new Error("warehouse_forbidden"), { code: "warehouse_forbidden" });
     }
 
+    const { rows: stockRows } = await client.query<{ qty: string; active: boolean }>(
+      `
+      SELECT
+        COALESCE(s.quantity_on_hand, 0)::text AS qty,
+        p.is_active AS active
+      FROM products p
+      LEFT JOIN v_warehouse_product_stock s
+        ON s.product_id = p.id AND s.warehouse_id = $2::uuid
+      WHERE p.id = $1::uuid
+      `,
+      [input.productId, head.warehouse_id]
+    );
+    const productStock = stockRows[0];
+    const currentRealStock = Number(productStock?.qty) || 0;
+
     const { rows: lines } = await client.query<{
       id: string;
       counted_quantity: string;
@@ -493,20 +552,7 @@ export async function updateCountLine(
 
     if (!line) {
       // Producto agregado después de abrir: lo incluimos con esperado actual
-      const { rows: stockRows } = await client.query<{ qty: string; active: boolean }>(
-        `
-        SELECT
-          COALESCE(s.quantity_on_hand, 0)::text AS qty,
-          p.is_active AS active
-        FROM products p
-        LEFT JOIN v_warehouse_product_stock s
-          ON s.product_id = p.id AND s.warehouse_id = $2::uuid
-        WHERE p.id = $1::uuid
-        `,
-        [input.productId, head.warehouse_id]
-      );
-      const product = stockRows[0];
-      if (!product?.active) {
+      if (!productStock?.active) {
         throw Object.assign(new Error("product_not_found"), { code: "product_not_found" });
       }
       const { rows: inserted } = await client.query<{ id: string; counted_quantity: string }>(
@@ -517,7 +563,7 @@ export async function updateCountLine(
         VALUES ($1::uuid, $2::uuid, $3, 0)
         RETURNING id::text, counted_quantity::text
         `,
-        [countId, input.productId, Number(product.qty) || 0]
+        [countId, input.productId, currentRealStock]
       );
       line = inserted[0]!;
     }
@@ -536,10 +582,12 @@ export async function updateCountLine(
     await client.query(
       `
       UPDATE inventory_count_lines
-      SET counted_quantity = $2
+      SET
+        counted_quantity = $2,
+        stock_at_count = $3
       WHERE id = $1::uuid
       `,
-      [line.id, next]
+      [line.id, next, next > 0 ? currentRealStock : null]
     );
 
     await client.query("COMMIT");
@@ -560,6 +608,7 @@ export async function resetCountedQuantities(
   auth: AuthContext,
   countId: string
 ): Promise<InventoryCountDetail> {
+  await ensureCountSyncColumns(pool);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -598,7 +647,14 @@ export async function resetCountedQuantities(
     }
 
     await client.query(
-      `UPDATE inventory_count_lines SET counted_quantity = 0 WHERE count_id = $1::uuid`,
+      `
+      UPDATE inventory_count_lines
+      SET
+        counted_quantity = 0,
+        stock_at_count = NULL,
+        last_sync_change = NULL
+      WHERE count_id = $1::uuid
+      `,
       [countId]
     );
 
@@ -618,14 +674,17 @@ export async function resetCountedQuantities(
 /**
  * Actualiza el stock esperado del sistema (expected_quantity) de un conteo abierto
  * consultando el stock actual real en v_warehouse_product_stock.
- * Permite reflejar ventas, salidas o entradas ocurridas en caja o almacén mientras el conteo sigue abierto.
- * Conserva intacto todo lo que ya se haya pistoleado o contado (counted_quantity).
+ * - Si un producto YA había sido contado (counted_quantity > 0) y hubo ventas, salidas o entradas
+ *   posteriores a su conteo (comparando el stock real actual vs stock_at_count), ajusta también
+ *   counted_quantity en esa misma proporción (sin bajar de 0) para no generar descuadres falsos.
+ * - Registra en last_sync_change el detalle de cada línea afectada para identificarla visualmente en la UI.
  */
 export async function syncCountExpectedStock(
   pool: pg.Pool,
   auth: AuthContext,
   countId: string
 ): Promise<InventoryCountDetail> {
+  await ensureCountSyncColumns(pool);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -663,46 +722,173 @@ export async function syncCountExpectedStock(
       throw Object.assign(new Error("warehouse_forbidden"), { code: "warehouse_forbidden" });
     }
 
-    // 1. Actualizar expected_quantity en las líneas existentes con el stock actual de v_warehouse_product_stock
-    await client.query(
+    const syncedAt = new Date().toISOString();
+
+    const { rows: currentLines } = await client.query<{
+      id: string;
+      product_id: string;
+      expected_quantity: string;
+      counted_quantity: string;
+      stock_at_count: string | null;
+      last_sync_change: InventoryCountLineSyncChange | null;
+      current_stock: string;
+    }>(
       `
-      UPDATE inventory_count_lines l
-      SET expected_quantity = COALESCE(s.quantity_on_hand, 0)
-      FROM products p
+      SELECT
+        l.id::text,
+        l.product_id::text,
+        l.expected_quantity::text,
+        l.counted_quantity::text,
+        l.stock_at_count::text,
+        l.last_sync_change,
+        COALESCE(s.quantity_on_hand, 0)::text AS current_stock
+      FROM inventory_count_lines l
+      JOIN products p ON p.id = l.product_id
       LEFT JOIN v_warehouse_product_stock s
         ON s.product_id = p.id AND s.warehouse_id = $2::uuid
       WHERE l.count_id = $1::uuid
-        AND l.product_id = p.id
+      FOR UPDATE OF l
       `,
       [countId, head.warehouse_id]
     );
 
+    const affectedLineIds = new Set<string>();
+    let countedAdjustedCount = 0;
+
+    for (const row of currentLines) {
+      const prevExpected = Number(row.expected_quantity) || 0;
+      const prevCounted = Number(row.counted_quantity) || 0;
+      const currentStock = Number(row.current_stock) || 0;
+      const baseStockAtCount =
+        row.stock_at_count != null ? Number(row.stock_at_count) : prevExpected;
+
+      const deltaExpected = Math.round((currentStock - prevExpected) * 10000) / 10000;
+      const stockDeltaSinceCount =
+        Math.round((currentStock - baseStockAtCount) * 10000) / 10000;
+
+      let newCounted = prevCounted;
+      if (prevCounted > 0 && stockDeltaSinceCount !== 0) {
+        newCounted = Math.max(
+          0,
+          Math.round((prevCounted + stockDeltaSinceCount) * 10000) / 10000
+        );
+      }
+      const deltaCounted = Math.round((newCounted - prevCounted) * 10000) / 10000;
+      const newStockAtCount = newCounted > 0 ? currentStock : null;
+
+      if (deltaExpected !== 0 || deltaCounted !== 0) {
+        affectedLineIds.add(row.id);
+        if (deltaCounted !== 0) {
+          countedAdjustedCount += 1;
+        }
+        const prior = row.last_sync_change;
+        const syncChange: InventoryCountLineSyncChange = {
+          syncedAt,
+          previousExpected: prevExpected,
+          newExpected: currentStock,
+          deltaExpected,
+          previousCounted: prevCounted,
+          newCounted,
+          deltaCounted,
+          totalDeltaExpected:
+            Math.round(((prior?.totalDeltaExpected ?? 0) + deltaExpected) * 10000) / 10000,
+          totalDeltaCounted:
+            Math.round(((prior?.totalDeltaCounted ?? 0) + deltaCounted) * 10000) / 10000,
+          isNewProduct: false,
+          isLatestSync: true,
+        };
+
+        await client.query(
+          `
+          UPDATE inventory_count_lines
+          SET
+            expected_quantity = $2,
+            counted_quantity = $3,
+            stock_at_count = $4,
+            last_sync_change = $5::jsonb
+          WHERE id = $1::uuid
+          `,
+          [row.id, currentStock, newCounted, newStockAtCount, JSON.stringify(syncChange)]
+        );
+      } else if (row.stock_at_count == null && newCounted > 0) {
+        await client.query(
+          `
+          UPDATE inventory_count_lines
+          SET stock_at_count = $2
+          WHERE id = $1::uuid
+          `,
+          [row.id, currentStock]
+        );
+      }
+    }
+
     // 2. Insertar productos nuevos activos que no estuvieran en el snapshot inicial
-    await client.query(
+    const { rows: insertedNew } = await client.query<{
+      id: string;
+      expected_quantity: string;
+    }>(
       `
-      INSERT INTO inventory_count_lines (count_id, product_id, expected_quantity, counted_quantity)
+      INSERT INTO inventory_count_lines (
+        count_id, product_id, expected_quantity, counted_quantity, last_sync_change
+      )
       SELECT
         $1::uuid,
         p.id,
         COALESCE(s.quantity_on_hand, 0),
-        0
+        0,
+        jsonb_build_object(
+          'syncedAt', $3::text,
+          'previousExpected', 0,
+          'newExpected', COALESCE(s.quantity_on_hand, 0),
+          'deltaExpected', COALESCE(s.quantity_on_hand, 0),
+          'previousCounted', 0,
+          'newCounted', 0,
+          'deltaCounted', 0,
+          'totalDeltaExpected', COALESCE(s.quantity_on_hand, 0),
+          'totalDeltaCounted', 0,
+          'isNewProduct', true,
+          'isLatestSync', true
+        )
       FROM products p
       LEFT JOIN v_warehouse_product_stock s
         ON s.product_id = p.id AND s.warehouse_id = $2::uuid
       WHERE p.is_active = true
         AND NOT EXISTS (
-          SELECT 1 FROM inventory_count_lines l2 
+          SELECT 1 FROM inventory_count_lines l2
           WHERE l2.count_id = $1::uuid AND l2.product_id = p.id
         )
+      RETURNING id::text, expected_quantity::text
       `,
-      [countId, head.warehouse_id]
+      [countId, head.warehouse_id, syncedAt]
     );
+
+    for (const row of insertedNew) {
+      affectedLineIds.add(row.id);
+    }
+
+    // Si en esta sincronización hubo nuevos cambios, marcar los cambios anteriores con isLatestSync = false
+    if (affectedLineIds.size > 0) {
+      await client.query(
+        `
+        UPDATE inventory_count_lines
+        SET last_sync_change = jsonb_set(last_sync_change, '{isLatestSync}', 'false'::jsonb)
+        WHERE count_id = $1::uuid
+          AND last_sync_change IS NOT NULL
+          AND NOT (id = ANY($2::uuid[]))
+        `,
+        [countId, Array.from(affectedLineIds)]
+      );
+    }
 
     await client.query("COMMIT");
 
     const detail = await getCount(pool, auth, countId, head.warehouse_id);
     if (!detail) throw new Error("count_sync_failed");
-    return detail;
+    return {
+      ...detail,
+      lastSyncAffectedCount: affectedLineIds.size,
+      lastSyncCountedAdjustedCount: countedAdjustedCount,
+    };
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
@@ -716,6 +902,7 @@ export async function cancelCount(
   auth: AuthContext,
   countId: string
 ): Promise<InventoryCountDetail> {
+  await ensureCountSyncColumns(pool);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -781,6 +968,7 @@ export async function confirmCount(
   countId: string,
   notes?: string | null
 ): Promise<InventoryCountDetail> {
+  await ensureCountSyncColumns(pool);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");

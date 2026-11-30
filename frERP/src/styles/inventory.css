@@ -8893,6 +8893,21 @@ button.inv-pos__pick-media--expand:focus-visible {
   border-color: #e2e8f0;
 }
 
+.inv-count-chip--synced {
+  color: #0369a1;
+  background: #e0f2fe;
+  border-color: #7dd3fc;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.inv-count-chip--synced:hover,
+.inv-count-chip--synced.is-active {
+  color: #ffffff;
+  background: #0284c7;
+  border-color: #0284c7;
+}
+
 .inv-count-summary__bar {
   height: 10px;
   border-radius: 999px;
@@ -8976,6 +8991,18 @@ button.inv-pos__pick-media--expand:focus-visible {
   color: #fff;
 }
 
+.inv-count-filters__btn--synced {
+  border-color: #7dd3fc;
+  background: #f0f9ff;
+  color: #0369a1;
+}
+
+.inv-count-filters__btn--synced.is-active {
+  background: #0284c7;
+  border-color: #0284c7;
+  color: #fff;
+}
+
 .inv-count-list {
   list-style: none;
   margin: 0;
@@ -9031,6 +9058,14 @@ button.inv-pos__pick-media--expand:focus-visible {
   border-color: #cbd5e1;
 }
 
+.inv-count-line.is-synced {
+  box-shadow: inset 4px 0 0 #0284c7;
+}
+
+.inv-count-line.is-latest-sync {
+  box-shadow: inset 4px 0 0 #0284c7, 0 0 0 2px rgba(2, 132, 199, 0.18);
+}
+
 .inv-count-line__status {
   display: inline-flex;
   color: #94a3b8;
@@ -9075,12 +9110,62 @@ button.inv-pos__pick-media--expand:focus-visible {
   gap: 2px;
 }
 
-.inv-count-line__info > strong {
+.inv-count-line__info > strong,
+.inv-count-line__title-row > strong {
   font-size: 14px;
   color: #0f172a;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.inv-count-line__title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.inv-count-line__sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #0369a1;
+  background: #e0f2fe;
+  border: 1px solid #bae6fd;
+}
+
+.inv-count-line__sync-pill.is-latest {
+  color: #ffffff;
+  background: #0284c7;
+  border-color: #0284c7;
+}
+
+.inv-count-line__sync-detail {
+  margin-top: 4px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  color: #0c4a6e;
+  font-size: 12px;
+  line-height: 1.4;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.inv-count-line__sync-counted {
+  color: #0f766e;
+  font-weight: 600;
+}
+
+.inv-count-line__sync-uncounted {
+  color: #64748b;
 }
 
 .inv-count-line__info > span {

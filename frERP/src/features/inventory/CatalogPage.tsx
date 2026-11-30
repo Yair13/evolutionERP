@@ -40,7 +40,7 @@ export function CatalogPage() {
     setLoading(true);
     setError(null);
     try {
-      const catalog = await fetchCatalog(token, warehouseId, { q: search || undefined, limit: 60 });
+      const catalog = await fetchCatalog(token, warehouseId, { q: search || undefined, limit: 2000 });
       setItems(catalog.items);
       setTotal(catalog.total);
     } catch (err) {

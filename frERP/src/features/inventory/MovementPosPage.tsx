@@ -429,7 +429,7 @@ export function MovementPosPage({ mode }: Props) {
     try {
       const data = await fetchCatalog(token, warehouseId, {
         q: catalogSearch || undefined,
-        limit: isEntry && (entryType === "production_order" || entryType === "purchase") ? 100 : 40,
+        limit: 500,
         withoutBarcode: isEntry ? undefined : true,
         withBarcode: undefined,
       });
