@@ -238,6 +238,7 @@ async function getReceiptAuditItemsBetween(
       ${fromTime ? `AND rp.created_at > '${fromTime}'::timestamptz` : ""}
       AND rp.created_at <= '${toTime}'::timestamptz
       AND (rp.is_initial IS NOT TRUE)
+      AND COALESCE(rp.notes, '') NOT LIKE 'Abono inicial%'
       AND LOWER(TRIM(rp.payment_method)) NOT IN ('efectivo', 'saldo_a_favor', 'apartado')
     `,
     [warehouseId]
@@ -694,6 +695,7 @@ async function calculateMovementsBetween(
       ${fromTime ? `AND created_at > '${fromTime}'::timestamptz` : ""}
       AND created_at <= '${toTime}'::timestamptz
       AND (is_initial IS NOT TRUE)
+      AND COALESCE(notes, '') NOT LIKE 'Abono inicial%'
       AND LOWER(TRIM(payment_method)) = 'efectivo'
     `,
     [warehouseId]
@@ -850,6 +852,7 @@ async function calculateMovementsBetween(
       ${fromTime ? `AND created_at > '${fromTime}'::timestamptz` : ""}
       AND created_at <= '${toTime}'::timestamptz
       AND (is_initial IS NOT TRUE)
+      AND COALESCE(notes, '') NOT LIKE 'Abono inicial%'
       AND LOWER(TRIM(payment_method)) NOT IN ('efectivo', 'saldo_a_favor', 'apartado')
     GROUP BY LOWER(TRIM(payment_method))
     `,

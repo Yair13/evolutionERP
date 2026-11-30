@@ -1136,6 +1136,9 @@ export async function confirmExitDocument(
         initialPayments: input.paymentBreakdown || null,
         notes: notes?.trim() || null,
         userId: auth.userId,
+        receiptUrl: primaryReceiptUrl,
+        receiptFilename: input.receiptFilename?.trim() || null,
+        receiptUrls: finalReceiptUrls,
       });
     } else if ((exitKind === "sale" || exitKind === "exchange" || exitKind === "warranty") && input.paymentBreakdown) {
       for (const p of input.paymentBreakdown) {

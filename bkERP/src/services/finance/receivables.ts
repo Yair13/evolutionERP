@@ -371,6 +371,9 @@ export async function recordCreditFromExitDocument(
     initialPayments?: PaymentBreakdownInput[] | null;
     notes?: string | null;
     userId?: string | null;
+    receiptUrl?: string | null;
+    receiptFilename?: string | null;
+    receiptUrls?: string[] | null;
   }
 ): Promise<{ receivableId: string; balanceAmount: number }> {
   const {
@@ -382,6 +385,9 @@ export async function recordCreditFromExitDocument(
     initialPayments,
     notes,
     userId,
+    receiptUrl,
+    receiptFilename,
+    receiptUrls,
   } = params;
 
   let initialPaidTotal = 0;
@@ -448,9 +454,9 @@ export async function recordCreditFromExitDocument(
         INSERT INTO receivable_payments (
           receivable_id, customer_id, warehouse_id, receipt_number,
           payment_method, amount, applied_to_debt, excess_to_favour,
-          notes, created_by
+          notes, created_by, receipt_url, receipt_filename, receipt_urls
         )
-        VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10::uuid)
+        VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10::uuid, $11, $12, $13::jsonb)
         `,
         [
           receivableId,
@@ -463,6 +469,9 @@ export async function recordCreditFromExitDocument(
           pExcess,
           pExcess > 0 ? "Abono inicial en venta a crédito (con saldo a favor)" : "Abono inicial en venta a crédito",
           userId || null,
+          receiptUrl || null,
+          receiptFilename || null,
+          JSON.stringify(receiptUrls || (receiptUrl ? [receiptUrl] : [])),
         ]
       );
     }
@@ -3727,6 +3736,7 @@ export async function getPaymentsCashSummary(
       COUNT(*)::int AS count
     FROM receivable_payments rp
     WHERE (rp.is_initial IS NOT TRUE)
+      AND COALESCE(rp.notes, '') NOT LIKE 'Abono inicial%'
       ${whRpFilter}
       ${dateRpFilter}
     GROUP BY LOWER(TRIM(rp.payment_method))
@@ -3877,6 +3887,7 @@ export async function getPaymentsCashSummary(
     LEFT JOIN customers c ON c.id = rp.customer_id
     LEFT JOIN users u ON u.id = rp.created_by
     WHERE (rp.is_initial IS NOT TRUE)
+      AND COALESCE(rp.notes, '') NOT LIKE 'Abono inicial%'
       ${whRpFilter}
       ${dateRpFilter}
   `;

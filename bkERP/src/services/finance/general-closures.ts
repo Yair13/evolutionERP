@@ -327,6 +327,7 @@ export async function getGeneralClosureData(
       COUNT(*)::int AS count
     FROM receivable_payments rp
     WHERE (rp.is_initial IS NOT TRUE)
+      AND COALESCE(rp.notes, '') NOT LIKE 'Abono inicial%'
       AND LOWER(TRIM(rp.payment_method)) NOT IN ('saldo_a_favor', 'apartado')
       ${whFilterRp}
       ${timeFilterRp}
