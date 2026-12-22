@@ -1541,6 +1541,12 @@ export function createFinanceRouter(): Router {
     const auth = req.auth!;
     let targetWh: string | null = null;
     const requestedWh = typeof req.query.warehouseId === "string" ? req.query.warehouseId.trim() : "";
+    const supplierId =
+      typeof req.query.supplierId === "string" && isUuid(req.query.supplierId)
+        ? req.query.supplierId
+        : null;
+    const allWarehousesForSupplier =
+      req.query.allWarehouses === "true" || req.query.allWarehouses === "1";
 
     if (requestedWh) {
       if (!isUuid(requestedWh)) {
@@ -1552,18 +1558,13 @@ export function createFinanceRouter(): Router {
         return;
       }
       targetWh = requestedWh;
-    } else if (!auth.hasAdminAccess) {
+    } else if (!auth.hasAdminAccess && !(supplierId && allWarehousesForSupplier)) {
       if (!auth.warehouseIds || auth.warehouseIds.length === 0) {
         res.status(403).json({ error: "no_warehouse_assigned" });
         return;
       }
       targetWh = auth.warehouseIds[0]!;
     }
-
-    const supplierId =
-      typeof req.query.supplierId === "string" && isUuid(req.query.supplierId)
-        ? req.query.supplierId
-        : null;
     const status = req.query.status as any;
     const dueDateFrom = typeof req.query.dueDateFrom === "string" ? req.query.dueDateFrom.trim() : null;
     const dueDateTo = typeof req.query.dueDateTo === "string" ? req.query.dueDateTo.trim() : null;

@@ -762,7 +762,9 @@ export async function listAccountsPayable(
     conditions.push(`ap.supplier_id = $${params.length}::uuid`);
   }
 
-  if (opts?.status) {
+  if (opts?.status === "open") {
+    conditions.push(`ap.status IN ('open', 'partial')`);
+  } else if (opts?.status) {
     params.push(opts.status);
     conditions.push(`ap.status = $${params.length}`);
   }

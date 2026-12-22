@@ -126,7 +126,7 @@ export function CreateEgressVoucherModal({ open, onClose, onSuccess }: Props) {
     }
     let cancelled = false;
     setLoadingPayables(true);
-    fetchPayables(token, { supplierId: selectedSupplier.id, limit: 50 })
+    fetchPayables(token, { supplierId: selectedSupplier.id, allWarehouses: true, status: "open", limit: 50 })
       .then((res) => {
         if (cancelled) return;
         const openBills = res.items.filter((p) => p.status === "open" || p.status === "partial");
@@ -636,24 +636,28 @@ export function CreateEgressVoucherModal({ open, onClose, onSuccess }: Props) {
                       }}
                       style={{ width: "100%", padding: "8px 10px", borderRadius: 8, border: "1px solid #cbd5e1", boxSizing: "border-box" }}
                     >
-                      <option value="">Abono general al proveedor (Sin factura específica)</option>
+                      <option value="">Abono general al proveedor (Aplica automáticamente a facturas más antiguas)</option>
                       {payablesList.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.billNumber ? `Factura ${p.billNumber}` : "Cuenta"} · Saldo por pagar: {formatMoney(p.balanceAmount)} · {p.description || "Sin descripción"}
+                          {p.billNumber ? `Factura ${p.billNumber}` : "Cuenta"} ({p.warehouseName}) · Saldo por pagar: {formatMoney(p.balanceAmount)} · {p.description || "Sin descripción"}
                         </option>
                       ))}
                     </select>
                   ) : (
                     <div style={{ fontSize: "0.82rem", color: "#64748b", padding: "6px 8px", background: "#f8fafc", borderRadius: 6 }}>
-                      Este proveedor no tiene facturas pendientes con saldo. El egreso se registrará como abono libre al proveedor.
+                      Este proveedor no tiene facturas pendientes con saldo. El valor quedará registrado como Saldo a Favor con el proveedor.
                     </div>
                   )}
 
-                  {selectedPayableId && (
+                  {selectedPayableId ? (
                     <div style={{ marginTop: "0.4rem", fontSize: "0.78rem", color: "#10b981", fontWeight: 600 }}>
-                      ✓ Este egreso descontará automáticamente el valor de la cuenta por pagar en Sede Administrativa.
+                      ✓ Este egreso descontará automáticamente el valor de la factura seleccionada.
                     </div>
-                  )}
+                  ) : payablesList.length > 0 ? (
+                    <div style={{ marginTop: "0.4rem", fontSize: "0.78rem", color: "#10b981", fontWeight: 600 }}>
+                      ✓ Al registrar este egreso se descontará automáticamente de las facturas pendientes más antiguas del proveedor.
+                    </div>
+                  ) : null}
                 </div>
               )}
             </div>

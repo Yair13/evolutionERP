@@ -861,6 +861,7 @@ export async function fetchPayables(
   params?: {
     warehouseId?: string | null;
     supplierId?: string | null;
+    allWarehouses?: boolean;
     status?: PayableStatus | null;
     dueDateFrom?: string | null;
     dueDateTo?: string | null;
@@ -872,6 +873,7 @@ export async function fetchPayables(
   const qry = new URLSearchParams();
   if (params?.warehouseId) qry.set("warehouseId", params.warehouseId);
   if (params?.supplierId) qry.set("supplierId", params.supplierId);
+  if (params?.allWarehouses) qry.set("allWarehouses", "true");
   if (params?.status) qry.set("status", params.status);
   if (params?.dueDateFrom) qry.set("dueDateFrom", params.dueDateFrom);
   if (params?.dueDateTo) qry.set("dueDateTo", params.dueDateTo);

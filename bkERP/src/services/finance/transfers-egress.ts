@@ -218,8 +218,11 @@ export async function createCashOutflow(
       ]
     );
 
-    // Si el egreso está enlazado a una cuenta por pagar / factura de proveedor,
-    // aplicar automáticamente el abono a la deuda y registrar el pago en payable_payments
+    const cleanAmount = Math.round(Number(amount) * 100) / 100;
+    const outflowId = rows[0]!.id;
+
+    // Si el egreso está enlazado a una cuenta por pagar / factura específica,
+    // aplicar automáticamente el abono a esa deuda y registrar el pago en payable_payments.
     if (payableId) {
       const { rows: pRows } = await client.query<{
         id: string;
@@ -235,16 +238,16 @@ export async function createCashOutflow(
 
       if (pRows[0] && pRows[0].status !== "paid" && pRows[0].status !== "cancelled") {
         const payable = pRows[0];
-        const currentBalance = Number(payable.balance_amount);
-        const appliedToDebt = Math.min(amount, currentBalance);
-        const excessToFavour = Math.max(0, Math.round((amount - currentBalance) * 100) / 100);
+        const currentBalance = Math.round(Number(payable.balance_amount) * 100) / 100;
+        const appliedToDebt = Math.round(Math.min(cleanAmount, currentBalance) * 100) / 100;
+        const excessToFavour = Math.max(0, Math.round((cleanAmount - appliedToDebt) * 100) / 100);
         const newBalance = Math.max(0, Math.round((currentBalance - appliedToDebt) * 100) / 100);
         const newPaid = Math.round((Number(payable.paid_amount) + appliedToDebt) * 100) / 100;
         const newStatus = newBalance === 0 ? "paid" : "partial";
 
         if (excessToFavour > 0) {
           await client.query(
-            `UPDATE suppliers SET credit_balance = credit_balance + $1 WHERE id = $2::uuid`,
+            `UPDATE suppliers SET credit_balance = ROUND((credit_balance + $1)::numeric, 2), updated_at = now() WHERE id = $2::uuid`,
             [excessToFavour, payable.supplier_id]
           );
         }
@@ -282,7 +285,7 @@ export async function createCashOutflow(
             warehouseId,
             voucherNumber,
             paymentMethod,
-            amount,
+            cleanAmount,
             appliedToDebt,
             excessToFavour,
             referenceCode?.trim() || null,
@@ -293,6 +296,130 @@ export async function createCashOutflow(
             jsonUrls,
           ]
         );
+      }
+    } else if (supplierId) {
+      // Abono general a proveedor (sin factura específica seleccionada):
+      // descontar automáticamente en cascada (FIFO) de las cuentas por pagar pendientes
+      // del proveedor en cualquier sede; si sobra o no hay facturas abiertas, enviar a saldo a favor.
+      const { rows: supRows } = await client.query<{ id: string }>(
+        `SELECT id::text FROM suppliers WHERE id = $1::uuid FOR UPDATE`,
+        [supplierId]
+      );
+
+      if (supRows[0]) {
+        const { rows: openPayables } = await client.query<{
+          id: string;
+          supplier_id: string;
+          balance_amount: string;
+          paid_amount: string;
+          status: string;
+        }>(
+          `
+          SELECT id::text, supplier_id::text, balance_amount::text, paid_amount::text, status
+          FROM accounts_payable
+          WHERE supplier_id = $1::uuid
+            AND status IN ('open', 'partial')
+            AND balance_amount > 0
+          ORDER BY due_date ASC NULLS LAST, issue_date ASC NULLS LAST, created_at ASC, id ASC
+          FOR UPDATE
+          `,
+          [supplierId]
+        );
+
+        if (openPayables.length > 0) {
+          let remaining = cleanAmount;
+          const touchedPayableIds: string[] = [];
+
+          for (let i = 0; i < openPayables.length; i++) {
+            if (remaining <= 0.001) break;
+            const ap = openPayables[i]!;
+            const currentBalance = Math.round(Number(ap.balance_amount) * 100) / 100;
+            if (currentBalance <= 0) continue;
+
+            const appliedToDebt = Math.round(Math.min(remaining, currentBalance) * 100) / 100;
+            remaining = Math.max(0, Math.round((remaining - appliedToDebt) * 100) / 100);
+
+            const isLast = i === openPayables.length - 1;
+            const excessToFavour = isLast && remaining > 0 ? remaining : 0;
+            if (excessToFavour > 0) {
+              remaining = 0;
+              await client.query(
+                `UPDATE suppliers SET credit_balance = ROUND((credit_balance + $1)::numeric, 2), updated_at = now() WHERE id = $2::uuid`,
+                [excessToFavour, supplierId]
+              );
+            }
+
+            const newBalance = Math.max(0, Math.round((currentBalance - appliedToDebt) * 100) / 100);
+            const newPaid = Math.round((Number(ap.paid_amount) + appliedToDebt) * 100) / 100;
+            const newStatus = newBalance === 0 ? "paid" : "partial";
+            const paymentRowAmount = Math.round((appliedToDebt + excessToFavour) * 100) / 100;
+
+            await client.query(
+              `
+              UPDATE accounts_payable
+              SET balance_amount = $1,
+                  paid_amount = $2,
+                  status = $3,
+                  paid_at = CASE WHEN $3 = 'paid' THEN now() ELSE NULL END
+              WHERE id = $4::uuid
+              `,
+              [newBalance, newPaid, newStatus, ap.id]
+            );
+
+            await client.query(
+              `
+              INSERT INTO payable_payments (
+                payable_id, supplier_id, warehouse_id, receipt_number,
+                payment_method, amount, applied_to_debt, excess_to_favour,
+                reference_code, notes, created_by,
+                receipt_url, receipt_filename, receipt_urls
+              )
+              VALUES (
+                $1::uuid, $2::uuid, $3::uuid, $4,
+                $5, $6, $7, $8,
+                $9, $10, $11::uuid,
+                $12, $13, $14::jsonb
+              )
+              `,
+              [
+                ap.id,
+                supplierId,
+                warehouseId,
+                voucherNumber,
+                paymentMethod,
+                paymentRowAmount,
+                appliedToDebt,
+                excessToFavour,
+                referenceCode?.trim() || null,
+                notes?.trim() || `Abono general desde egreso de caja ${voucherNumber}`,
+                userId || null,
+                primaryUrl,
+                receiptFilename?.trim() || null,
+                jsonUrls,
+              ]
+            );
+
+            touchedPayableIds.push(ap.id);
+          }
+
+          // Si el abono general cubrió una sola factura, enlazarla en cash_outflows para trazabilidad
+          if (touchedPayableIds.length === 1) {
+            await client.query(
+              `UPDATE cash_outflows SET payable_id = $1::uuid WHERE id = $2::uuid`,
+              [touchedPayableIds[0], outflowId]
+            );
+          }
+        } else if (cleanAmount > 0) {
+          // El proveedor no tiene facturas abiertas: acreditar al saldo a favor con el proveedor
+          await client.query(
+            `UPDATE suppliers SET credit_balance = ROUND((credit_balance + $1)::numeric, 2), updated_at = now() WHERE id = $2::uuid`,
+            [cleanAmount, supplierId]
+          );
+          await client.query(
+            `UPDATE cash_outflows SET supplier_credit_added = $1 WHERE id = $2::uuid`,
+            [cleanAmount, outflowId]
+          );
+        }
       }
     }
 
@@ -498,6 +625,7 @@ export async function deleteCashOutflow(
       payment_method: string;
       supplier_id: string | null;
       payable_id: string | null;
+      supplier_credit_added: string;
       created_at: string;
     }>(
       `
@@ -509,6 +637,7 @@ export async function deleteCashOutflow(
         payment_method,
         supplier_id::text,
         payable_id::text,
+        COALESCE(supplier_credit_added, 0)::text AS supplier_credit_added,
         created_at::text
       FROM cash_outflows
       WHERE id = $1::uuid
@@ -526,32 +655,38 @@ export async function deleteCashOutflow(
 
     const outflow = outflowRows[0]!;
     const amount = Number(outflow.amount || 0);
+    const directSupplierCreditAdded = Number(outflow.supplier_credit_added || 0);
     let revertedPayableId: string | null = outflow.payable_id;
 
-    // 1. Si el egreso afectó una cuenta por pagar / registró abono en payable_payments, revertirlo
-    const { rows: relatedPayments } = await client.query<{
-      id: string;
-      payable_id: string | null;
-      supplier_id: string | null;
-      amount: string;
-      applied_to_debt: string;
-      excess_to_favour: string;
-    }>(
-      `
-      SELECT
-        id::text,
-        payable_id::text,
-        supplier_id::text,
-        amount::text,
-        applied_to_debt::text,
-        excess_to_favour::text
-      FROM payable_payments
-      WHERE warehouse_id = $1::uuid
-        AND receipt_number = $2
-      FOR UPDATE
-      `,
-      [outflow.warehouse_id, outflow.voucher_number]
-    );
+    // 1. Si el egreso afectó cuentas por pagar / registró abonos en payable_payments, revertirlos
+    const relatedPayments = (outflow.payable_id || outflow.supplier_id)
+      ? (
+          await client.query<{
+            id: string;
+            payable_id: string | null;
+            supplier_id: string | null;
+            amount: string;
+            applied_to_debt: string;
+            excess_to_favour: string;
+          }>(
+            `
+            SELECT
+              id::text,
+              payable_id::text,
+              supplier_id::text,
+              amount::text,
+              applied_to_debt::text,
+              excess_to_favour::text
+            FROM payable_payments
+            WHERE warehouse_id = $1::uuid
+              AND receipt_number = $2
+              AND ($3::uuid IS NULL OR supplier_id = $3::uuid)
+            FOR UPDATE
+            `,
+            [outflow.warehouse_id, outflow.voucher_number, outflow.supplier_id]
+          )
+        ).rows
+      : [];
 
     for (const pp of relatedPayments) {
       const appliedToDebt = Number(pp.applied_to_debt || 0);
@@ -618,6 +753,19 @@ export async function deleteCashOutflow(
       }
 
       await client.query(`DELETE FROM payable_payments WHERE id = $1::uuid`, [pp.id]);
+    }
+
+    // 1b. Si el egreso fue un anticipo directo a saldo a favor del proveedor (sin facturas abiertas), revertirlo
+    if (relatedPayments.length === 0 && directSupplierCreditAdded > 0 && outflow.supplier_id) {
+      await client.query(
+        `
+        UPDATE suppliers
+        SET credit_balance = GREATEST(0, ROUND((credit_balance - $1)::numeric, 2)),
+            updated_at = now()
+        WHERE id = $2::uuid
+        `,
+        [directSupplierCreditAdded, outflow.supplier_id]
+      );
     }
 
     // 2. Si el egreso fue en efectivo y cayó dentro de un cierre diario ya emitido, ajustar el cierre diario

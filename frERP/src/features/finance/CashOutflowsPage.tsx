@@ -200,6 +200,8 @@ export function CashOutflowsPage() {
 
     const payableNote = item.payableId
       ? `\n• Cuenta por pagar asociada${item.billNumber ? ` (Factura ${item.billNumber})` : ""}: se revertirá el abono y se restaurará el saldo pendiente al proveedor.`
+      : item.supplierId
+      ? `\n• Pago a proveedor (${item.supplierName || "Proveedor"}): si este egreso aplicó abonos a deudas o saldo a favor, se revertirán automáticamente.`
       : "";
 
     const confirmed = window.confirm(
